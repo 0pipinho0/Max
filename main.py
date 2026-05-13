@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import aiosqlite
+from typing import Dict, List, Optional
 
 from maxapi import Bot, Dispatcher
 from maxapi.filters import F
@@ -14,30 +16,135 @@ from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
 
 logging.basicConfig(level=logging.INFO)
 
-bot = Bot('f9LHodD0cOKtRH6-PxI1lZo6HcWeLZvnTaW0OHrTzCosYwlRBALe82TaSR83VczJ5dUdzHtFifSPsxBQlX4h')
+# ТОКЕН БОТА
+BOT_TOKEN = 'f9LHodD0cOKtRH6-PxI1lZo6HcWeLZvnTaW0OHrTzCosYwlRBALe82TaSR83VczJ5dUdzHtFifSPsxBQlX4h'
+
+bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 
-# База данных рецептов
-RECIPES = {
-    "борщ": {
-        "ingredients": ["свекла", "капуста", "картошка", "морковь", "лук", "томатная паста", "мясо"],
-        "recipe": "1. Сварить бульон\n2. Нарезать овощи\n3. Обжарить свеклу с морковью и луком\n4. Добавить в бульон\n5. Варить до готовности"
-    },
-    "салат оливье": {
-        "ingredients": ["картошка", "морковь", "колбаса", "огурцы", "горошек", "майонез", "яйца"],
-        "recipe": "1. Отварить овощи и яйца\n2. Нарезать кубиками\n3. Смешать все\n4. Заправить майонезом"
-    },
-    "картошка фри": {
-        "ingredients": ["картошка", "масло", "соль"],
-        "recipe": "1. Нарезать картошку\n2. Обжарить во фритюре\n3. Посолить"
-    },
-    "гречка с мясом": {
-        "ingredients": ["гречка", "мясо", "лук", "морковь", "масло", "соль"],
-        "recipe": "1. Обжарить мясо\n2. Добавить лук и морковь\n3. Добавить гречку\n4. Залить водой и тушить"
-    }
-}
+
+# ============= БАЗА ДАННЫХ SQLITE =============
+class Database:
+    def __init__(self):
+        self.conn = None
+
+    async def init_pool(self):
+        self.conn = await aiosqlite.connect('recipes.db')
+        await self.create_tables()
+        print("✅ Подключение к SQLite установлено!")
+
+    async def create_tables(self):
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS recipes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                instructions TEXT NOT NULL
+            )
+        ''')
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS ingredients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL
+            )
+        ''')
+        await self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS recipe_ingredients (
+                recipe_id INTEGER,
+                ingredient_id INTEGER,
+                FOREIGN KEY (recipe_id) REFERENCES recipes(id),
+                FOREIGN KEY (ingredient_id) REFERENCES ingredients(id),
+                PRIMARY KEY (recipe_id, ingredient_id)
+            )
+        ''')
+        await self.conn.commit()
+        print("✅ Таблицы созданы!")
+
+    async def add_recipe(self, name: str, instructions: str, ingredients: List[str]):
+        cursor = await self.conn.execute(
+            'INSERT OR IGNORE INTO recipes (name, instructions) VALUES (?, ?)',
+            (name, instructions)
+        )
+
+        cursor = await self.conn.execute('SELECT id FROM recipes WHERE name = ?', (name,))
+        recipe_id = (await cursor.fetchone())[0]
+
+        for ing_name in ingredients:
+            await self.conn.execute(
+                'INSERT OR IGNORE INTO ingredients (name) VALUES (?)',
+                (ing_name.lower(),)
+            )
+            cursor = await self.conn.execute('SELECT id FROM ingredients WHERE name = ?', (ing_name.lower(),))
+            ing_id = (await cursor.fetchone())[0]
+
+            await self.conn.execute(
+                'INSERT OR IGNORE INTO recipe_ingredients (recipe_id, ingredient_id) VALUES (?, ?)',
+                (recipe_id, ing_id)
+            )
+        await self.conn.commit()
+
+    async def get_all_recipes(self) -> List[str]:
+        cursor = await self.conn.execute('SELECT name FROM recipes ORDER BY name')
+        rows = await cursor.fetchall()
+        return [row[0] for row in rows]
+
+    async def get_recipe(self, name: str) -> Optional[Dict]:
+        cursor = await self.conn.execute('SELECT id, name, instructions FROM recipes WHERE name = ?', (name,))
+        recipe = await cursor.fetchone()
+        if not recipe:
+            return None
+
+        cursor = await self.conn.execute('''
+            SELECT i.name FROM ingredients i
+            JOIN recipe_ingredients ri ON i.id = ri.ingredient_id
+            WHERE ri.recipe_id = ?
+        ''', (recipe[0],))
+        ingredients = await cursor.fetchall()
+
+        return {
+            'name': recipe[1],
+            'ingredients': [ing[0] for ing in ingredients],
+            'recipe': recipe[2]
+        }
+
+    async def search_by_ingredient(self, product: str) -> List[str]:
+        cursor = await self.conn.execute('''
+            SELECT DISTINCT r.name FROM recipes r
+            JOIN recipe_ingredients ri ON r.id = ri.recipe_id
+            JOIN ingredients i ON ri.ingredient_id = i.id
+            WHERE i.name LIKE ?
+            ORDER BY r.name
+        ''', (f'%{product.lower()}%',))
+        rows = await cursor.fetchall()
+        return [row[0] for row in rows]
+
+    async def load_initial_recipes(self):
+        cursor = await self.conn.execute('SELECT COUNT(*) FROM recipes')
+        count = (await cursor.fetchone())[0]
+
+        if count == 0:
+            recipes_data = {
+                "борщ": {
+                    "ingredients": ["свекла", "капуста", "картошка", "морковь", "лук", "томатная паста", "мясо"],
+                    "recipe": "1. Сварить бульон\n2. Нарезать овощи\n3. Обжарить свеклу с морковью и луком\n4. Добавить в бульон\n5. Варить до готовности"
+                },
+                "салат оливье": {
+                    "ingredients": ["картошка", "морковь", "колбаса", "огурцы", "горошек", "майонез", "яйца"],
+                    "recipe": "1. Отварить овощи и яйца\n2. Нарезать кубиками\n3. Смешать всё\n4. Заправить майонезом"
+                },
+                "картошка фри": {
+                    "ingredients": ["картошка", "масло", "соль"],
+                    "recipe": "1. Нарезать картошку\n2. Обжарить во фритюре\n3. Посолить"
+                }
+            }
+            for name, data in recipes_data.items():
+                await self.add_recipe(name, data['recipe'], data['ingredients'])
+            print(f"✅ Загружено {len(recipes_data)} рецептов")
 
 
+db = Database()
+
+
+# ============= КЛАВИАТУРЫ =============
 def get_main_keyboard():
     builder = InlineKeyboardBuilder()
     builder.row(CallbackButton(text="📖 О нас", payload="about_us"))
@@ -46,14 +153,16 @@ def get_main_keyboard():
     return builder.as_markup()
 
 
-def get_recipes_keyboard():
+async def get_recipes_keyboard():
     builder = InlineKeyboardBuilder()
-    for recipe_name in RECIPES.keys():
+    recipes = await db.get_all_recipes()
+    for recipe_name in recipes:
         builder.row(CallbackButton(text=recipe_name.capitalize(), payload=f"recipe_{recipe_name}"))
     builder.row(CallbackButton(text="🔙 Назад", payload="back_to_main"))
     return builder.as_markup()
 
 
+# ============= ОБРАБОТЧИКИ =============
 @dp.message_created(CommandStart())
 @dp.message_created(Command('start'))
 async def start_command(event: MessageCreated):
@@ -66,60 +175,42 @@ async def start_command(event: MessageCreated):
 @dp.message_callback()
 async def handle_callbacks(event: MessageCallback):
     payload = event.callback.payload
-    print(f"Нажата кнопка с payload: {payload}")
 
     if payload == "about_us":
         await event.message.answer(
-            "👩‍🍳 Кулинарный бот поможет найти вкусные рецепты!\n\n"
-            "📌 Возможности:\n"
-            "• Просмотр рецептов\n"
-            "• Поиск по продуктам\n"
-            "• Подробные инструкции",
+            "👩‍🍳 Кулинарный бот с SQLite!\nРецепты хранятся локально.",
             attachments=[get_main_keyboard()]
         )
 
     elif payload == "recipes_list":
-        await event.message.answer(
-            "📖 Выберите блюдо:",
-            attachments=[get_recipes_keyboard()]
-        )
+        keyboard = await get_recipes_keyboard()
+        await event.message.answer("📖 Выберите блюдо:", attachments=[keyboard])
 
     elif payload == "back_to_main":
-        await event.message.answer(
-            "🍳 Главное меню:",
-            attachments=[get_main_keyboard()]
-        )
+        await event.message.answer("🍳 Главное меню:", attachments=[get_main_keyboard()])
 
     elif payload == "search_by_product":
-        # ТОЛЬКО ВЫВОДИМ СООБЩЕНИЕ
         await event.message.answer("🔍 Напишите продукт:")
 
     elif payload.startswith("recipe_"):
         recipe_name = payload.replace("recipe_", "")
-        if recipe_name in RECIPES:
-            recipe = RECIPES[recipe_name]
-            text = f"🍲 {recipe_name.upper()}\n\n📝 Ингредиенты:\n"
-            for ing in recipe["ingredients"]:
+        recipe = await db.get_recipe(recipe_name)
+
+        if recipe:
+            text = f"🍲 {recipe['name'].upper()}\n\n📝 Ингредиенты:\n"
+            for ing in recipe['ingredients']:
                 text += f"• {ing}\n"
             text += f"\n👨‍🍳 Приготовление:\n{recipe['recipe']}"
-            await event.message.answer(text, attachments=[get_recipes_keyboard()])
+            keyboard = await get_recipes_keyboard()
+            await event.message.answer(text, attachments=[keyboard])
+        else:
+            await event.message.answer("❌ Рецепт не найден", attachments=[get_main_keyboard()])
 
 
-# Обработчик ВСЕХ текстовых сообщений - ищем рецепты
 @dp.message_created(F.message.body.text)
 async def search_recipes(event: MessageCreated):
-    text = event.message.body.text
-    product = text.lower().strip()
-
-    print(f"Поиск рецептов с продуктом: {product}")
-
-    # Ищем рецепты с указанным продуктом
-    found_recipes = []
-    for recipe_name, recipe_data in RECIPES.items():
-        for ingredient in recipe_data["ingredients"]:
-            if product in ingredient.lower():
-                found_recipes.append(recipe_name)
-                break
+    product = event.message.body.text.lower().strip()
+    found_recipes = await db.search_by_ingredient(product)
 
     if found_recipes:
         builder = InlineKeyboardBuilder()
@@ -139,9 +230,11 @@ async def search_recipes(event: MessageCreated):
         )
 
 
+# ============= ЗАПУСК =============
 async def main():
-    print("🚀 Бот запущен!")
-    print("Теперь любое сообщение будет искать рецепты по продукту")
+    await db.init_pool()
+    await db.load_initial_recipes()
+    print("🚀 Бот запущен с SQLite!")
     await dp.start_polling(bot)
 
 
