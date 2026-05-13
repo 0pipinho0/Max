@@ -16,14 +16,14 @@ from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
 
 logging.basicConfig(level=logging.INFO)
 
-# ТОКЕН БОТА
+
 BOT_TOKEN = 'f9LHodD0cOKtRH6-PxI1lZo6HcWeLZvnTaW0OHrTzCosYwlRBALe82TaSR83VczJ5dUdzHtFifSPsxBQlX4h'
 
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 
 
-# ============= БАЗА ДАННЫХ SQLITE =============
+# БАЗА ДАННЫХ SQLITE
 class Database:
     def __init__(self):
         self.conn = None
@@ -144,7 +144,7 @@ class Database:
 db = Database()
 
 
-# ============= КЛАВИАТУРЫ =============
+# КЛАВИАТУРЫ
 def get_main_keyboard():
     builder = InlineKeyboardBuilder()
     builder.row(CallbackButton(text="📖 О нас", payload="about_us"))
@@ -162,7 +162,7 @@ async def get_recipes_keyboard():
     return builder.as_markup()
 
 
-# ============= ОБРАБОТЧИКИ =============
+# ОБРАБОТЧИКИ
 @dp.message_created(CommandStart())
 @dp.message_created(Command('start'))
 async def start_command(event: MessageCreated):
@@ -230,7 +230,7 @@ async def search_recipes(event: MessageCreated):
         )
 
 
-# ============= ЗАПУСК =============
+# ЗАПУСК
 async def main():
     await db.init_pool()
     await db.load_initial_recipes()
